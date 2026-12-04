@@ -21,7 +21,7 @@ const NUMERICAS = new Set(['CANTIDAD SC', 'COTIZACION', 'CANTIDAD OC', 'CANT OC 
 // Cada usuario demo ejercita una regla de lib/reglas-visibilidad.js
 const USUARIOS = {
   'demo.jefecompras': { nombre: 'Demo Jefe Compras',   gerenciaId: 'G-CS',  gerencia: 'Cadena de Suministros', grupos: ['rol_jefe_compras'] },    // todo + RRHH + montos
-  'demo.comprador':   { nombre: 'Demo Comprador',      gerenciaId: 'G-CS',  gerencia: 'Cadena de Suministros', grupos: ['rol_comprador'] },       // todo sin RRHH + montos
+  'demo.comprador':   { nombre: 'Demo Comprador',      gerenciaId: 'G-CS',  gerencia: 'Cadena de Suministros', grupos: ['rol_comprador'] },       // todo + RRHH + montos
   'demo.compras':     { nombre: 'Demo Grupo Compras',  gerenciaId: 'G-CS',  gerencia: 'Cadena de Suministros', grupos: ['Compras'] },             // todo sin RRHH + montos
   'demo.comercial':   { nombre: 'Demo Ger. Comercial', gerenciaId: 'G-COM', gerencia: 'Comercial',             grupos: ['rol_gerente_comercial'] }, // Comercial + Ventas
   'demo.solicitante': { nombre: 'Demo Solicitante',    gerenciaId: 'G-IND', gerencia: 'Industrial',            grupos: [] },                      // solo las propias
