@@ -28,6 +28,7 @@ app.use(require('./modules/capacitacion/capacitacion.routes'));
 app.use(require('./modules/conclave/conclave.routes'));
 app.use(require('./modules/objetivos-gerencias/objetivos-gerencias.routes'));
 app.use(require('./modules/objetivos-anuales/objetivos-anuales.routes'));
+app.use(require('./modules/rrhh-induccion/rrhh-induccion.routes'));
 app.use(require('./modules/rrhh-formularios/rrhh-formularios.routes'));
 app.use(require('./modules/nuevebox/nuevebox.routes'));
 app.use(require('./modules/talent-review/talent-review.routes'));
@@ -35,6 +36,7 @@ app.use(require('./modules/genoma/genoma.routes'));
 app.use(require('./modules/cvs/cvs.routes'));
 app.use(require('./modules/chat-agentes/chat-agentes.routes'));
 app.use(require('./modules/estructura-productos/estructura-productos.routes'));
+app.use(require('./modules/admin-accesos/admin-accesos.routes'));
 app.use(require('./modules/circuito-compras/circuito-compras.routes'));
 
 /* PUERTO */
