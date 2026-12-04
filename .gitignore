@@ -162,5 +162,7 @@ dist
 
 # Ignore all sql files in the project
 *.sql
+# Excepto las consultas/DDL versionados de los módulos (la API los lee en runtime)
+!modules/*/sql/*.sql
 # CSV del organigrama con sueldos: nunca a git
 data/organigramaAdm.csv
