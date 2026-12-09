@@ -98,7 +98,7 @@ function describirAlcance(a) {
     : a.general === 'gerencias' ? `Gerencias: ${a.gerenciasNombre.join(', ')}`
     : 'Mis solicitudes';
   if (a.soloGerencia) t += ` · solo ${a.gerencia || 'mi gerencia'}`;
-  if (!a.veConfidencial) t += ' · sin RRHH';
+  if (!a.veConfidencial) t += ' · sin conf.';
   if (!a.veMontos) t += ' · sin montos';
   return t;
 }
