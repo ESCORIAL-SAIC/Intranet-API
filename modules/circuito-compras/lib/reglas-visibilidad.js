@@ -57,12 +57,14 @@ module.exports = {
     'Contaduria',
     'Tesoreria',
     'rol_analista_tesoreria',
-    // 'rol_comprador',  ← DIFERENCIA CON EL ERP (pedido 30/11/2026): en el tablero los compradores
-    //                     no ven las confidenciales de RRHH, aunque en el ERP sí.
+    'rol_comprador',     // compradores de Supply Chain; los de otras unidades se bloquean abajo
     'rol_jefe_compras',
     'rol_sistemas',
   ],
-  usuariosSinConfidencial: ['dferrari', 'cgarini', 'cgarini2', 'rmontero'],
+  usuariosSinConfidencial: [
+    'dferrari', 'cgarini', 'cgarini2', 'rmontero',
+    'lfernandez', 'rbalaguer',   // DIFERENCIA CON EL ERP (pedido 04/12/2026): Planificación, en rol_comprador
+  ],
 
   // ── 3. Compradores de otra unidad de negocio ─────────────
   // Solo SC de su gerencia (la del solicitante o la de la SC). Sin gerencia → nada.

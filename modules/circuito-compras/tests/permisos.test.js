@@ -54,10 +54,26 @@ test('"ver todo" sin grupo RRHH no ve D23', () => {
   assert.ok(!ve({ usuario: 'x', grupos: ['Compras'] }, fila({ departamentoCodigo: 'D23' })));
 });
 
-test('rol_comprador ve todo MENOS D23 (diferencia con el ERP)', () => {
-  const p = { usuario: 'x', grupos: ['rol_comprador'] };
+test('rol_comprador ve todo, D23 incluido (igual que el ERP; ej. fkuttler)', () => {
+  const p = { usuario: 'fkuttler', gerenciaId: 'G-SC', grupos: ['rol_comprador'] };
   assert.ok(ve(p, fila()));
-  assert.ok(!ve(p, fila({ departamentoCodigo: 'd23' })));
+  assert.ok(ve(p, fila({ departamentoCodigo: 'd23' })));
+});
+
+test('compradores de otras unidades (rol_comprador) siguen sin ver D23', () => {
+  for (const usuario of ['dferrari', 'cgarini', 'cgarini2', 'rmontero']) {
+    const p = { usuario, gerenciaId: 'G-PV', grupos: ['rol_comprador'] };
+    assert.ok(!ve(p, fila({ solGerenciaId: 'G-PV', departamentoCodigo: 'D23' })), usuario);
+  }
+});
+
+test('lfernandez/rbalaguer (Planificación, rol_comprador): ven todo menos D23', () => {
+  for (const usuario of ['lfernandez', 'RBalaguer']) {
+    const p = { usuario, gerenciaId: 'G-SC', grupos: ['rol_comprador'] };
+    assert.ok(ve(p, fila()), usuario);
+    assert.ok(!ve(p, fila({ departamentoCodigo: 'D23' })), usuario);
+    assert.equal(describirAlcance(resolverAlcance(p, REGLAS)), 'Todas las solicitudes · sin conf.');
+  }
 });
 
 test('rol_jefe_compras ve todo, D23 incluido', () => {
@@ -140,10 +156,11 @@ test('perfil nulo no recibe montos', () => {
 });
 
 test('describirAlcance', () => {
-  assert.equal(describirAlcance(resolverAlcance({ usuario: 'x', grupos: ['rol_comprador'] }, REGLAS)), 'Todas las solicitudes · sin RRHH');
+  assert.equal(describirAlcance(resolverAlcance({ usuario: 'x', grupos: ['rol_comprador'] }, REGLAS)), 'Todas las solicitudes');
+  assert.equal(describirAlcance(resolverAlcance({ usuario: 'x', grupos: ['Compras'] }, REGLAS)), 'Todas las solicitudes · sin conf.');
   assert.equal(describirAlcance(resolverAlcance({ usuario: 'x', grupos: ['rol_jefe_compras'] }, REGLAS)), 'Todas las solicitudes');
   assert.equal(describirAlcance(resolverAlcance({ usuario: 'x', grupos: ['rol_sistemas'] }, REGLAS)), 'Todas las solicitudes · sin montos');
-  assert.equal(describirAlcance(resolverAlcance({ usuario: 'juan', grupos: [] }, REGLAS)), 'Mis solicitudes · sin RRHH · sin montos');
+  assert.equal(describirAlcance(resolverAlcance({ usuario: 'juan', grupos: [] }, REGLAS)), 'Mis solicitudes · sin conf. · sin montos');
   assert.equal(describirAlcance(resolverAlcance({ usuario: 'asantoro', gerencia: 'PostVenta', grupos: ['rol_comprador'] }, REGLAS)),
-    'Todas las solicitudes · solo PostVenta · sin RRHH');
+    'Todas las solicitudes · solo PostVenta');
 });
