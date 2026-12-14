@@ -27,6 +27,101 @@ async function esMandoMedioOSuperior(username) {
     return result.rows.some(r => r.puesto && REGEX_PUESTO_MANDO.test(r.puesto));
 }
 
+// Grupo habilitado a editar evaluaciones ya cargadas (Sistemas). Por ahora
+// solo Sistemas; para sumar a RRHH agregar el grupo acá, ej. "'administradores','rrhh'".
+const GRUPOS_EDICION_EVALUACION = "'administradores'";
+
+// Arma la estructura [{ id, pregunta, detalle, respuestas: [{ id, respuesta, detalle }] }]
+// a partir de las filas de web.v_intranet_eval_desemp_pre_res (ordenadas por pregunta y nivel).
+function armarPreguntas(rows) {
+    const preguntas = [];
+    const porId = new Map();
+    rows.forEach(row => {
+        let pregunta = porId.get(row.pregunta_id);
+        if (!pregunta) {
+            pregunta = {
+                "id": row.pregunta_id,
+                "pregunta": row.pregunta,
+                "detalle": row.detalle,
+                "respuestas": []
+            };
+            porId.set(row.pregunta_id, pregunta);
+            preguntas.push(pregunta);
+        }
+        pregunta.respuestas.push({
+            "id": row.respuesta_id,
+            "respuesta": row.nivel,
+            "detalle": row.respuesta
+        });
+    });
+    return preguntas;
+}
+
+// Preguntas (con sus niveles) de un cuestionario para un evaluado puntual,
+// aplicando el filtro de preguntas exclusivas de mandos medios.
+async function obtenerPreguntasCuestionario(cuestionarioId, usuarioEvaluar) {
+    const allDatas = await pool.query(
+        "select qa.* from web.v_intranet_eval_desemp_pre_res qa where qa.cuestionario_id = $1 order by qa.pregunta_id, qa.nivel",
+        [cuestionarioId]
+    );
+    let rows = allDatas.rows;
+    if (rows.some(r => PREGUNTAS_SOLO_MANDOS.has(r.pregunta_id))) {
+        const esMando = await esMandoMedioOSuperior(usuarioEvaluar);
+        if (!esMando) {
+            rows = rows.filter(r => !PREGUNTAS_SOLO_MANDOS.has(r.pregunta_id));
+        }
+    }
+    return armarPreguntas(rows);
+}
+
+// Devuelve las preguntas que no tienen un nivel válido seleccionado.
+function preguntasSinResponder(preguntas, respuestas) {
+    const elegidas = new Map((respuestas || []).map(r => [String(r.preguntaId), String(r.respuestaId || "")]));
+    return preguntas.filter(p => {
+        const respuestaId = elegidas.get(String(p.id));
+        return !respuestaId || !p.respuestas.some(r => String(r.id) === respuestaId);
+    });
+}
+
+// Registro de evaluación ya cargada + fecha fin del ciclo de su cuestionario.
+async function obtenerRegistroEvaluacion(registroId) {
+    const result = await pool.query(`
+        select re.id, re.cuestionario_id, re.usuario, re.usuario_evaluar,
+               c.fechahasta,
+               coalesce(current_date <= c.fechahasta::date, false) as ciclo_abierto,
+               fb.fecha_feedback
+        from web.intranet_registro_eval_desemp re
+        left join (
+            select cuestionario_id, max(fechahasta) as fechahasta
+            from web.v_intranet_eval_desemp_pre_res
+            group by cuestionario_id
+        ) c on c.cuestionario_id = re.cuestionario_id
+        left join web.intranet_registro_eval_desemp_feedback fb on fb.registro_id = re.id
+        where re.id = $1
+    `, [registroId]);
+    return result.rows[0] || null;
+}
+
+// Chequea si el usuario puede editar el registro: tiene que ser de Sistemas
+// y el ciclo de evaluación no tiene que haber terminado.
+async function validarEdicion(registroId, username) {
+    if (!registroId) {
+        return { ok: false, status: 400, error: "Falta indicar la evaluación" };
+    }
+    const esSistemas = await perteneceGrupo({ username, grupousuario: GRUPOS_EDICION_EVALUACION });
+    if (!esSistemas) {
+        return { ok: false, status: 403, error: "Solo Sistemas puede editar evaluaciones de desempeño" };
+    }
+    const registro = await obtenerRegistroEvaluacion(registroId);
+    if (!registro) {
+        return { ok: false, status: 404, error: "La evaluación no existe" };
+    }
+    if (!registro.ciclo_abierto) {
+        return { ok: false, status: 403, error: "El ciclo de evaluación ya finalizó, no se puede editar", registro };
+    }
+    return { ok: true, registro };
+}
+
 router.get("/evaluacion", requireAuth, async (req, res) => {
     try{
         const allDatas = await pool.query("select qa.cuestionario_id, qa.tipo, qa.fechadesde, qa.fechahasta from web.v_intranet_eval_desemp_pre_res qa where not exists (select 1 from web.intranet_registro_eval_desemp qb where qb.cuestionario_id = qa.cuestionario_id and qb.usuario = $1) group by 1,2,3,4", [req.user.username]);
@@ -114,11 +209,7 @@ router.get("/evaluacion-desempenio-det", requireAuth, async(req, res) => {
     try {
         const allDatas = await pool.query("select qa.* from web.v_intranet_eval_desemp_pre_res qa where not exists (select 1 from web.intranet_registro_eval_desemp qb where qb.cuestionario_id = qa.cuestionario_id and qb.usuario = $1 and qb.usuario_evaluar = $3) and qa.cuestionario_id = $2 order by qa.pregunta_id, qa.nivel", [req.user.username, req.headers.cuestionario, req.headers.usuario])
         let cuestionarioId = null
-        let preguntaId = null
-        let detalleP = ""
         let preguntas = []
-        let respuestas = []
-        let preguntaN = ""
         let autoEvaluacion = (req.user.username == req.headers.usuario)
 
         let rows = allDatas.rows
@@ -129,43 +220,10 @@ router.get("/evaluacion-desempenio-det", requireAuth, async(req, res) => {
             }
         }
 
-        rows.forEach(row => {
-            if(row == rows[0]){
-                cuestionarioId = row.cuestionario_id
-                preguntaId = row.pregunta_id
-            }
-
-            if (preguntaId == row.pregunta_id){
-                respuestas.push({
-                    "id": row.respuesta_id,
-                    "respuesta": row.nivel,
-                    "detalle": row.respuesta
-                })
-            }else{
-                preguntas.push({
-                    "id": preguntaId,
-                    "pregunta": preguntaN,
-                    "detalle": detalleP,
-                    "respuestas": respuestas
-                })
-                respuestas = []
-                respuestas.push({
-                    "id": row.respuesta_id,
-                    "respuesta": row.nivel,
-                    "detalle": row.respuesta
-                })
-                }
-            preguntaN = row.pregunta
-            preguntaId = row.pregunta_id
-            detalleP = row.detalle
-        })
-
-        preguntas.push({
-            "id": preguntaId,
-            "pregunta": preguntaN,
-            "detalle": detalleP,
-            "respuestas": respuestas
-        })
+        if (rows.length > 0) {
+            cuestionarioId = rows[0].cuestionario_id
+        }
+        preguntas = armarPreguntas(rows)
 
         result.push({
             "id": cuestionarioId,
@@ -379,20 +437,142 @@ router.get("/evaluacion-desempenio-completas-res", requireAuth, async(req, res) 
 
 //Recibe un json con las respuestas completas y las registra en una tabla con sus preguntas especificas
 router.post("/enviar-evaluacion", requireAuth, async(req, res) => {
+    const cuestionarioId = req.headers.cuestionario
+    const usuarioEvaluar = req.headers.usuario
+    const autoEvaluacion = req.user.username == usuarioEvaluar
+    const respuestas = Array.isArray(req.body.respuestas) ? req.body.respuestas : []
+
+    let client
     try {
-        await pool.query("insert into web.intranet_registro_eval_desemp (cuestionario_id, usuario, usuario_evaluar) values($1, $2, $3)",[req.headers.cuestionario, req.user.username, req.headers.usuario])
-
-        if(req.user.username != req.headers.usuario){
-            await pool.query("insert into web.intranet_registro_eval_desemp_feedback (registro_id, fecha_feedback) values((select id from web.intranet_registro_eval_desemp order by id desc limit 1),$1 ::timestamptz)",[req.body.feedbackFecha])
+        // Validación: todas las preguntas tienen que tener un nivel cargado
+        const preguntas = await obtenerPreguntasCuestionario(cuestionarioId, usuarioEvaluar)
+        const faltantes = preguntasSinResponder(preguntas, respuestas)
+        if (preguntas.length === 0 || faltantes.length > 0) {
+            return res.status(400).json({
+                error: "Faltan cargar niveles en algunas preguntas",
+                faltantes: faltantes.map(p => ({ id: p.id, pregunta: p.pregunta }))
+            })
         }
-        req.body.respuestas.forEach(async(ele) => {
-            await pool.query("insert into web.intranet_registro_respuestas_eval_desemp (registro_id, pregunta_id, respuesta_id, feedback) values((select id from web.intranet_registro_eval_desemp order by id desc limit 1), $1, $2, $3)", [ele.preguntaId, ele.respuestaId, ele.feedback])
-        });
-    } catch (err) {
-        console.log(err);
-    }
+        if (!autoEvaluacion && !req.body.feedbackFecha) {
+            return res.status(400).json({ error: "Falta definir la fecha de la reunión de feedback", faltaFechaFeedback: true })
+        }
 
-    res.sendStatus(200)
+        client = await pool.connect()
+        await client.query("BEGIN")
+        const registro = await client.query("insert into web.intranet_registro_eval_desemp (cuestionario_id, usuario, usuario_evaluar) values($1, $2, $3) returning id",[cuestionarioId, req.user.username, usuarioEvaluar])
+        const registroId = registro.rows[0].id
+
+        if(!autoEvaluacion){
+            await client.query("insert into web.intranet_registro_eval_desemp_feedback (registro_id, fecha_feedback) values($1, $2 ::timestamptz)",[registroId, req.body.feedbackFecha])
+        }
+        for (const ele of respuestas) {
+            await client.query("insert into web.intranet_registro_respuestas_eval_desemp (registro_id, pregunta_id, respuesta_id, feedback) values($1, $2, $3, $4)", [registroId, ele.preguntaId, ele.respuestaId, ele.feedback])
+        }
+        await client.query("COMMIT")
+        res.status(200).json({ success: true, id: registroId })
+    } catch (err) {
+        if (client) await client.query("ROLLBACK").catch(() => {})
+        console.log(err);
+        res.status(500).json({ error: "No se pudo guardar la evaluación" })
+    } finally {
+        if (client) client.release()
+    }
+})
+
+// Indica si el usuario logueado puede editar una evaluación ya cargada
+// (Sistemas y ciclo de evaluación vigente). Header Registro: id del registro.
+router.get("/evaluacion-desempenio-permisos", requireAuth, async(req, res) => {
+    try {
+        const validacion = await validarEdicion(req.headers.registro, req.user.username)
+        res.json({
+            puedeEditar: validacion.ok,
+            motivo: validacion.ok ? null : validacion.error,
+            fechaFin: validacion.registro ? validacion.registro.fechahasta : null
+        })
+    } catch (err) {
+        console.log(err.message)
+        res.json({ puedeEditar: false, motivo: "No se pudo validar el permiso de edición" })
+    }
+})
+
+// Datos para editar una evaluación ya cargada: preguntas con niveles + respuestas actuales.
+router.get("/evaluacion-desempenio-edicion", requireAuth, async(req, res) => {
+    try {
+        const validacion = await validarEdicion(req.headers.registro, req.user.username)
+        if (!validacion.ok) {
+            return res.status(validacion.status).json({ error: validacion.error })
+        }
+        const registro = validacion.registro
+        const preguntas = await obtenerPreguntasCuestionario(registro.cuestionario_id, registro.usuario_evaluar)
+        const respuestas = await pool.query(
+            "select pregunta_id, respuesta_id, feedback from web.intranet_registro_respuestas_eval_desemp where registro_id = $1",
+            [registro.id]
+        )
+        res.json({
+            registro: {
+                id: registro.id,
+                cuestionario_id: registro.cuestionario_id,
+                usuario: registro.usuario,
+                usuario_evaluar: registro.usuario_evaluar,
+                autoevaluacion: registro.usuario == registro.usuario_evaluar,
+                fechaFin: registro.fechahasta,
+                fechaFeedback: registro.fecha_feedback
+            },
+            preguntas,
+            respuestas: respuestas.rows
+        })
+    } catch (err) {
+        console.log(err.message)
+        res.status(500).json({ error: "No se pudo obtener la evaluación" })
+    }
+})
+
+// Reemplaza las respuestas de una evaluación ya cargada (solo Sistemas, hasta la fecha fin del ciclo).
+router.put("/editar-evaluacion", requireAuth, async(req, res) => {
+    const respuestas = Array.isArray(req.body.respuestas) ? req.body.respuestas : []
+    let client
+    try {
+        const validacion = await validarEdicion(req.headers.registro, req.user.username)
+        if (!validacion.ok) {
+            return res.status(validacion.status).json({ error: validacion.error })
+        }
+        const registro = validacion.registro
+        const autoEvaluacion = registro.usuario == registro.usuario_evaluar
+
+        const preguntas = await obtenerPreguntasCuestionario(registro.cuestionario_id, registro.usuario_evaluar)
+        const faltantes = preguntasSinResponder(preguntas, respuestas)
+        if (preguntas.length === 0 || faltantes.length > 0) {
+            return res.status(400).json({
+                error: "Faltan cargar niveles en algunas preguntas",
+                faltantes: faltantes.map(p => ({ id: p.id, pregunta: p.pregunta }))
+            })
+        }
+        if (!autoEvaluacion && !req.body.feedbackFecha) {
+            return res.status(400).json({ error: "Falta definir la fecha de la reunión de feedback", faltaFechaFeedback: true })
+        }
+
+        client = await pool.connect()
+        await client.query("BEGIN")
+        await client.query("delete from web.intranet_registro_respuestas_eval_desemp where registro_id = $1", [registro.id])
+        for (const ele of respuestas) {
+            await client.query("insert into web.intranet_registro_respuestas_eval_desemp (registro_id, pregunta_id, respuesta_id, feedback) values($1, $2, $3, $4)", [registro.id, ele.preguntaId, ele.respuestaId, ele.feedback])
+        }
+        if (!autoEvaluacion) {
+            const upd = await client.query("update web.intranet_registro_eval_desemp_feedback set fecha_feedback = $2 ::timestamptz where registro_id = $1", [registro.id, req.body.feedbackFecha])
+            if (upd.rowCount === 0) {
+                await client.query("insert into web.intranet_registro_eval_desemp_feedback (registro_id, fecha_feedback) values($1, $2 ::timestamptz)", [registro.id, req.body.feedbackFecha])
+            }
+        }
+        await client.query("COMMIT")
+        console.log(`[evaluaciones-desempenio] registro ${registro.id} editado por ${req.user.username}`)
+        res.json({ success: true, id: registro.id })
+    } catch (err) {
+        if (client) await client.query("ROLLBACK").catch(() => {})
+        console.log(err);
+        res.status(500).json({ error: "No se pudo guardar la edición de la evaluación" })
+    } finally {
+        if (client) client.release()
+    }
 })
 
 router.post("/agregar-puntos-feedback", requireAuth, async(req, res) => {
