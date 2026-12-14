@@ -290,9 +290,11 @@ async function sincronizarTeams(roadmapId, eventosACancelar = []) {
         }
     }
 
+    // También en borrador: RRHH reserva las salas mientras arma el roadmap (incluidos los
+    // provisorios). El colaborador no se invita, así que no se entera antes de la publicación.
     const roadmapData = await pool.query("SELECT * FROM web.induccion_roadmap WHERE id = $1", [roadmapId]);
     const roadmap = roadmapData.rows[0];
-    if (!roadmap || roadmap.estado === 'borrador') return;
+    if (!roadmap) return;
 
     for (const item of await obtenerItems(roadmapId)) {
         if (!item.fecha || !item.horario) continue;
@@ -320,6 +322,35 @@ function paraColaborador(roadmap) {
         ...roadmap,
         items: roadmap.items.map(({ teams_event_id, teams_join_url, teams_sala_estado, teams_sync, teams_error, teams_sincronizado, ...item }) => item),
     };
+}
+
+const ERROR_PUBLICAR_PROVISORIO = "Para publicar, asigná un empleado cargado en el sistema a la persona a inducir";
+
+function nombreProvisorio(body) {
+    return String(body.nombre_provisorio || '').trim().substring(0, 200) || null;
+}
+
+function puestoProvisorio(body) {
+    return String(body.puesto_provisorio || '').trim() || null;
+}
+
+async function obtenerSnapshotEmpleado(client, empleadoId) {
+    const result = await client.query(`
+        SELECT e.descripcion AS nombre, e.codigo AS legajo, puesto.nombre AS puesto
+        FROM empleado e
+        LEFT JOIN ud_empleado ude ON ude.id = e.boextension_id
+        LEFT JOIN ud_puestoorganigrama puesto ON ude.puestoorganigrama_id = puesto.id
+        WHERE e.id = $1
+    `, [empleadoId]);
+    return result.rows[0] || null;
+}
+
+// Un empleado tiene a lo sumo un roadmap.
+async function validarEmpleadoLibre(client, empleadoId) {
+    const existente = await client.query("SELECT 1 FROM web.induccion_roadmap WHERE empleado_id = $1", [empleadoId]);
+    return existente.rows.length > 0
+        ? { status: 409, mensaje: "El colaborador ya tiene un roadmap de inducción" }
+        : null;
 }
 
 function datosCabecera(body) {
@@ -564,10 +595,16 @@ router.post("/induccion/roadmaps", requireAuth, async(req, res) => {
     try {
         if (!(await requireRRHH(req, res))) return;
 
-        const { empleado_id, tipo, items } = req.body;
+        // Sin empleado_id es un roadmap provisorio (persona que todavía no está en la tabla empleado):
+        // se identifica por nombre y queda en borrador hasta que RRHH le asigne un empleado.
+        const { tipo, items } = req.body;
+        const empleado_id = req.body.empleado_id || null;
         const estado = req.body.estado === 'publicado' ? 'publicado' : 'borrador';
-        if (!empleado_id) {
-            return res.status(400).json({ error: "Debe seleccionar un colaborador" });
+        if (!empleado_id && !nombreProvisorio(req.body)) {
+            return res.status(400).json({ error: "Debe seleccionar un colaborador o cargar nombre y apellido" });
+        }
+        if (!empleado_id && estado === 'publicado') {
+            return res.status(400).json({ error: ERROR_PUBLICAR_PROVISORIO });
         }
         if (!TIPOS.includes(tipo)) {
             return res.status(400).json({ error: "Tipo de inducción inválido" });
@@ -577,22 +614,15 @@ router.post("/induccion/roadmaps", requireAuth, async(req, res) => {
             return res.status(400).json({ error: errorItems });
         }
 
-        const existente = await client.query("SELECT 1 FROM web.induccion_roadmap WHERE empleado_id = $1", [empleado_id]);
-        if (existente.rows.length > 0) {
-            return res.status(409).json({ error: "El colaborador ya tiene un roadmap de inducción" });
+        let empleado = { nombre: nombreProvisorio(req.body), legajo: null, puesto: puestoProvisorio(req.body) };
+        if (empleado_id) {
+            const error = await validarEmpleadoLibre(client, empleado_id);
+            if (error) return res.status(error.status).json({ error: error.mensaje });
+            empleado = await obtenerSnapshotEmpleado(client, empleado_id);
+            if (!empleado) {
+                return res.status(404).json({ error: "Empleado no encontrado" });
+            }
         }
-
-        const empleadoData = await client.query(`
-            SELECT e.descripcion AS nombre, e.codigo AS legajo, puesto.nombre AS puesto
-            FROM empleado e
-            LEFT JOIN ud_empleado ude ON ude.id = e.boextension_id
-            LEFT JOIN ud_puestoorganigrama puesto ON ude.puestoorganigrama_id = puesto.id
-            WHERE e.id = $1
-        `, [empleado_id]);
-        if (empleadoData.rows.length === 0) {
-            return res.status(404).json({ error: "Empleado no encontrado" });
-        }
-        const empleado = empleadoData.rows[0];
 
         await client.query('BEGIN');
         const roadmapId = crypto.randomUUID();
@@ -612,6 +642,9 @@ router.post("/induccion/roadmaps", requireAuth, async(req, res) => {
     } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
         console.log(err);
+        if (err.code === '23505') {
+            return res.status(409).json({ error: "El colaborador ya tiene un roadmap de inducción" });
+        }
         res.status(500).json({ error: "Error creando el roadmap" });
     } finally {
         client.release();
@@ -640,7 +673,35 @@ router.put("/induccion/roadmaps/:id", requireAuth, async(req, res) => {
             return res.status(400).json({ error: errorItems });
         }
 
+        // Roadmap provisorio: RRHH puede asignarle un empleado (una sola vez) o actualizar el nombre.
+        let empleadoAsignado = null;
+        if (!actual.empleado_id) {
+            if (req.body.empleado_id) {
+                const error = await validarEmpleadoLibre(client, req.body.empleado_id);
+                if (error) return res.status(error.status).json({ error: error.mensaje });
+                empleadoAsignado = await obtenerSnapshotEmpleado(client, req.body.empleado_id);
+                if (!empleadoAsignado) {
+                    return res.status(404).json({ error: "Empleado no encontrado" });
+                }
+                empleadoAsignado.id = req.body.empleado_id;
+            } else if (publicar) {
+                return res.status(400).json({ error: ERROR_PUBLICAR_PROVISORIO });
+            } else if (!nombreProvisorio(req.body)) {
+                return res.status(400).json({ error: "Cargá nombre y apellido de la persona a inducir" });
+            }
+        }
+
         await client.query('BEGIN');
+        if (empleadoAsignado) {
+            await client.query(`
+                UPDATE web.induccion_roadmap
+                SET empleado_id = $1, nombre_snapshot = $2, legajo_snapshot = $3, puesto_snapshot = $4
+                WHERE id = $5
+            `, [empleadoAsignado.id, empleadoAsignado.nombre, empleadoAsignado.legajo, empleadoAsignado.puesto, actual.id]);
+        } else if (!actual.empleado_id) {
+            await client.query("UPDATE web.induccion_roadmap SET nombre_snapshot = $1, puesto_snapshot = $2 WHERE id = $3",
+                [nombreProvisorio(req.body), puestoProvisorio(req.body), actual.id]);
+        }
         await client.query(`
             UPDATE web.induccion_roadmap
             SET tipo = $1, sector = $2, planta = $3, fecha_ingreso = $4, jefe_directo = $5, tutor_rrhh = $6,
@@ -659,6 +720,9 @@ router.put("/induccion/roadmaps/:id", requireAuth, async(req, res) => {
     } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
         console.log(err);
+        if (err.code === '23505') {
+            return res.status(409).json({ error: "El colaborador ya tiene un roadmap de inducción" });
+        }
         res.status(500).json({ error: "Error actualizando el roadmap" });
     } finally {
         client.release();
