@@ -27,9 +27,9 @@ async function esMandoMedioOSuperior(username) {
     return result.rows.some(r => r.puesto && REGEX_PUESTO_MANDO.test(r.puesto));
 }
 
-// Grupo habilitado a editar evaluaciones ya cargadas (Sistemas). Por ahora
-// solo Sistemas; para sumar a RRHH agregar el grupo acá, ej. "'administradores','rrhh'".
-const GRUPOS_EDICION_EVALUACION = "'administradores'";
+// Grupos habilitados a editar evaluaciones ya cargadas: Sistemas (administradores)
+// y gerente industrial. Para sumar otro, agregarlo a la lista, ej. ",'rrhh'".
+const GRUPOS_EDICION_EVALUACION = "'administradores','rol_gerente_industrial'";
 
 // Arma la estructura [{ id, pregunta, detalle, respuestas: [{ id, respuesta, detalle }] }]
 // a partir de las filas de web.v_intranet_eval_desemp_pre_res (ordenadas por pregunta y nivel).
@@ -102,15 +102,15 @@ async function obtenerRegistroEvaluacion(registroId) {
     return result.rows[0] || null;
 }
 
-// Chequea si el usuario puede editar el registro: tiene que ser de Sistemas
+// Chequea si el usuario puede editar el registro: tiene que ser de Sistemas o gerente industrial
 // y el ciclo de evaluación no tiene que haber terminado.
 async function validarEdicion(registroId, username) {
     if (!registroId) {
         return { ok: false, status: 400, error: "Falta indicar la evaluación" };
     }
-    const esSistemas = await perteneceGrupo({ username, grupousuario: GRUPOS_EDICION_EVALUACION });
-    if (!esSistemas) {
-        return { ok: false, status: 403, error: "Solo Sistemas puede editar evaluaciones de desempeño" };
+    const habilitado = await perteneceGrupo({ username, grupousuario: GRUPOS_EDICION_EVALUACION });
+    if (!habilitado) {
+        return { ok: false, status: 403, error: "No tenés permiso para editar evaluaciones de desempeño" };
     }
     const registro = await obtenerRegistroEvaluacion(registroId);
     if (!registro) {
@@ -480,7 +480,7 @@ router.post("/enviar-evaluacion", requireAuth, async(req, res) => {
 })
 
 // Indica si el usuario logueado puede editar una evaluación ya cargada
-// (Sistemas y ciclo de evaluación vigente). Header Registro: id del registro.
+// (Sistemas/gerente industrial y ciclo de evaluación vigente). Header Registro: id del registro.
 router.get("/evaluacion-desempenio-permisos", requireAuth, async(req, res) => {
     try {
         const validacion = await validarEdicion(req.headers.registro, req.user.username)
@@ -527,7 +527,7 @@ router.get("/evaluacion-desempenio-edicion", requireAuth, async(req, res) => {
     }
 })
 
-// Reemplaza las respuestas de una evaluación ya cargada (solo Sistemas, hasta la fecha fin del ciclo).
+// Reemplaza las respuestas de una evaluación ya cargada (Sistemas o gerente industrial, hasta la fecha fin del ciclo).
 router.put("/editar-evaluacion", requireAuth, async(req, res) => {
     const respuestas = Array.isArray(req.body.respuestas) ? req.body.respuestas : []
     let client
