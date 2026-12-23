@@ -27,9 +27,9 @@ async function esMandoMedioOSuperior(username) {
     return result.rows.some(r => r.puesto && REGEX_PUESTO_MANDO.test(r.puesto));
 }
 
-// Grupos habilitados a editar evaluaciones ya cargadas: Sistemas (administradores)
-// y gerente industrial. Para sumar otro, agregarlo a la lista, ej. ",'rrhh'".
-const GRUPOS_EDICION_EVALUACION = "'administradores','rol_gerente_industrial'";
+// Grupos habilitados a editar evaluaciones ya cargadas: Sistemas (administradores),
+// gerente industrial y Dirección. Para sumar otro, agregarlo a la lista, ej. ",'rrhh'".
+const GRUPOS_EDICION_EVALUACION = "'administradores','rol_gerente_industrial','Direccion'";
 
 // Arma la estructura [{ id, pregunta, detalle, respuestas: [{ id, respuesta, detalle }] }]
 // a partir de las filas de web.v_intranet_eval_desemp_pre_res (ordenadas por pregunta y nivel).
