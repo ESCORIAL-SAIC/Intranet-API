@@ -27,9 +27,9 @@ async function esMandoMedioOSuperior(username) {
     return result.rows.some(r => r.puesto && REGEX_PUESTO_MANDO.test(r.puesto));
 }
 
-// Grupos habilitados a editar evaluaciones ya cargadas: Sistemas (administradores)
-// y gerente industrial. Para sumar otro, agregarlo a la lista, ej. ",'rrhh'".
-const GRUPOS_EDICION_EVALUACION = "'administradores','rol_gerente_industrial'";
+// Grupos habilitados a editar evaluaciones ya cargadas: Sistemas (administradores),
+// gerente industrial y Dirección. Para sumar otro, agregarlo a la lista, ej. ",'rrhh'".
+const GRUPOS_EDICION_EVALUACION = "'administradores','rol_gerente_industrial','Direccion'";
 
 // Arma la estructura [{ id, pregunta, detalle, respuestas: [{ id, respuesta, detalle }] }]
 // a partir de las filas de web.v_intranet_eval_desemp_pre_res (ordenadas por pregunta y nivel).
@@ -81,6 +81,44 @@ function preguntasSinResponder(preguntas, respuestas) {
         const respuestaId = elegidas.get(String(p.id));
         return !respuestaId || !p.respuestas.some(r => String(r.id) === respuestaId);
     });
+}
+
+// Largo máximo de las observaciones por pregunta: se lee de la definición de la
+// columna (si es varchar(N) devuelve N; si es text, null = sin límite). Se cachea.
+let largoMaximoObservacionCache;
+async function largoMaximoObservacion() {
+    if (largoMaximoObservacionCache !== undefined) return largoMaximoObservacionCache;
+    try {
+        const r = await pool.query(`
+            select character_maximum_length as largo
+            from information_schema.columns
+            where table_schema = 'web'
+              and table_name = 'intranet_registro_respuestas_eval_desemp'
+              and column_name = 'feedback'
+        `);
+        largoMaximoObservacionCache = r.rows[0] && r.rows[0].largo ? Number(r.rows[0].largo) : null;
+    } catch (err) {
+        console.log(err.message);
+        return null;
+    }
+    return largoMaximoObservacionCache;
+}
+
+// Preguntas cuya observación supera el largo máximo de la columna.
+function observacionesDemasiadoLargas(preguntas, respuestas, largoMaximo) {
+    if (!largoMaximo) return [];
+    const largas = new Set((respuestas || [])
+        .filter(r => r.feedback && String(r.feedback).length > largoMaximo)
+        .map(r => String(r.preguntaId)));
+    return preguntas.filter(p => largas.has(String(p.id)));
+}
+
+function errorObservacionesLargas(largas, largoMaximo) {
+    return {
+        error: `Hay observaciones que superan el máximo de ${largoMaximo} caracteres`,
+        largoMaximo,
+        observacionesLargas: largas.map(p => ({ id: p.id, pregunta: p.pregunta }))
+    };
 }
 
 // Registro de evaluación ya cargada + fecha fin del ciclo de su cuestionario.
@@ -228,6 +266,7 @@ router.get("/evaluacion-desempenio-det", requireAuth, async(req, res) => {
         result.push({
             "id": cuestionarioId,
             "autoevaluacion": autoEvaluacion,
+            "largoMaximoObservacion": await largoMaximoObservacion(),
             "preguntas": preguntas
         })
 
@@ -456,6 +495,11 @@ router.post("/enviar-evaluacion", requireAuth, async(req, res) => {
         if (!autoEvaluacion && !req.body.feedbackFecha) {
             return res.status(400).json({ error: "Falta definir la fecha de la reunión de feedback", faltaFechaFeedback: true })
         }
+        const largoMaximo = await largoMaximoObservacion()
+        const largas = observacionesDemasiadoLargas(preguntas, respuestas, largoMaximo)
+        if (largas.length > 0) {
+            return res.status(400).json(errorObservacionesLargas(largas, largoMaximo))
+        }
 
         client = await pool.connect()
         await client.query("BEGIN")
@@ -473,6 +517,10 @@ router.post("/enviar-evaluacion", requireAuth, async(req, res) => {
     } catch (err) {
         if (client) await client.query("ROLLBACK").catch(() => {})
         console.log(err);
+        if (err.code === "22001") {
+            // value too long: algún texto supera el largo de su columna
+            return res.status(400).json({ error: "Alguna observación es demasiado larga, acortala e intentá nuevamente" })
+        }
         res.status(500).json({ error: "No se pudo guardar la evaluación" })
     } finally {
         if (client) client.release()
@@ -519,7 +567,8 @@ router.get("/evaluacion-desempenio-edicion", requireAuth, async(req, res) => {
                 fechaFeedback: registro.fecha_feedback
             },
             preguntas,
-            respuestas: respuestas.rows
+            respuestas: respuestas.rows,
+            largoMaximoObservacion: await largoMaximoObservacion()
         })
     } catch (err) {
         console.log(err.message)
@@ -550,6 +599,11 @@ router.put("/editar-evaluacion", requireAuth, async(req, res) => {
         if (!autoEvaluacion && !req.body.feedbackFecha) {
             return res.status(400).json({ error: "Falta definir la fecha de la reunión de feedback", faltaFechaFeedback: true })
         }
+        const largoMaximo = await largoMaximoObservacion()
+        const largas = observacionesDemasiadoLargas(preguntas, respuestas, largoMaximo)
+        if (largas.length > 0) {
+            return res.status(400).json(errorObservacionesLargas(largas, largoMaximo))
+        }
 
         client = await pool.connect()
         await client.query("BEGIN")
@@ -569,6 +623,10 @@ router.put("/editar-evaluacion", requireAuth, async(req, res) => {
     } catch (err) {
         if (client) await client.query("ROLLBACK").catch(() => {})
         console.log(err);
+        if (err.code === "22001") {
+            // value too long: algún texto supera el largo de su columna
+            return res.status(400).json({ error: "Alguna observación es demasiado larga, acortala e intentá nuevamente" })
+        }
         res.status(500).json({ error: "No se pudo guardar la edición de la evaluación" })
     } finally {
         if (client) client.release()
